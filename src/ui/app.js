@@ -13,7 +13,7 @@ import { loadLandPath, mapPosition } from "./worldmap.js";
 import { playStory, storyPlaying } from "./story.js";
 import { STORY, ENDING_STORY, STILLS } from "../data/story.js";
 import { preloadImages } from "./assets.js";
-import { roleIcon } from "./icons.js";
+import { roleIcon, enemyIcon } from "./icons.js";
 import { react, hideReaction } from "./reaction.js";
 import { loreEntries } from "../data/lore.js";
 import { setupOffline } from "./offline.js";
@@ -51,7 +51,16 @@ const ui = {
   policy: "smart",
   retreatLine: 0.3,
   story: null, // 再生中のストーリー { id, i }（途中で閉じても、その台詞から再開する）
+  openDesc: new Set(), // 説明を開いている行（名前を押すと開く）。キーは "wpn-handgun" など
+  townSec: null, // 町の中で開いている区画（explore / lab / intel / train / shop / hire）。null なら最初の区画
 };
+
+// 名前を押すと説明が開く行の、名前の部分（説明は ui.openDesc にあるときだけ出す）
+const isOpen = (key) => ui.openDesc.has(key);
+function discloseName(key, label) {
+  const open = isOpen(key);
+  return `<button type="button" class="disclose${open ? " open" : ""}" data-act="toggleDesc" data-key="${key}" aria-expanded="${open}">${label}</button>`;
+}
 
 // ───────── ⓘの説明に使う文（config から作る） ─────────
 
@@ -478,9 +487,9 @@ function titleButtons() {
   const st = save?.game?.state;
   // 設定資料集・免責事項は、始める・続きからより目立たない文字のボタンで、下に並べる
   const lore = '<div class="row title-sub"><button class="link" data-act="openLore">設定資料集</button><button class="link" data-act="openDisclaimer">免責事項</button></div>';
-  if (!st) return `<div class="row"><button class="go" data-act="newRun">始める</button></div>${lore}`;
+  if (!st) return `<div class="row"><button class="decide" data-act="newRun">始める</button></div>${lore}`;
   const city = CONFIG.cities.find((c) => c.id === st.cityId)?.name ?? "";
-  return `<div class="row"><button class="go" data-act="continueRun">続きから（${formatJa(st.date)}・${city}${save.pending ? "・出撃中" : ""}）</button></div>
+  return `<div class="row"><button class="decide" data-act="continueRun">続きから（${formatJa(st.date)}・${city}${save.pending ? "・出撃中" : ""}）</button></div>
     <div class="row"><button data-act="newRun">最初から始める</button></div>
     <p class="muted small">最初から始めると、保存されているデータは消えます。</p>
     ${lore}`;
@@ -635,32 +644,43 @@ function townTab() {
     ${hasMedic ? "" : `<tr><td colspan="3" class="small warn">衛生兵がいないので、${MEDKIT}は使われない。</td></tr>`}`;
   const weaponRows = game.shopWeapons().map((k) => {
     const w = CONFIG.weapons[k];
-    return `<tr><td>${w.name}<br><span class="muted small">予備${game.spareWeapons[k] ?? 0}</span></td>
+    return `<tr><td>${discloseName(`wpn-${k}`, w.name)}<br><span class="muted small">予備${game.spareWeapons[k] ?? 0}</span></td>
       <td class="small">${loc(game.shopPrice(k))}<br><span class="muted">${yen(game.shopYen(k))}</span></td>
       <td><button class="mini" data-act="buyWeapon" data-weapon="${k}">買う</button></td></tr>
-      <tr><td colspan="3" class="muted small wrap">${w.desc}</td></tr>`;
+      ${isOpen(`wpn-${k}`) ? `<tr class="desc"><td colspan="3" class="muted small wrap">${w.desc}</td></tr>` : ""}`;
   }).join("");
 
   const full = game.members.length >= CONFIG.party.maxRoster;
   const cands = game.candidates().map((h) => `<div class="card member">
       <div class="member-avatar">${roleIcon(h.role, 40)}</div><div class="member-body">
       <div class="title"><span><b>Lv${h.level}</b> ${h.name ? `${h.name} ` : ""}<span class="role-name role-${h.role}">${h.roleName}</span> <span class="muted small">${profileText(h)}${h.origin}</span></span><span class="small">日給 ${money(h.wageLocal, h.currency)}<br><span class="muted">${yen(game.payYen(h.wageLocal, h.currency))}</span></span></div>
-      <div class="small">${traitsHtml(h.traits)}</div>
+      <div class="small">${traitsHtml(h.traits, `hire-${h.id}`)}</div>
       <div class="small muted">${CONFIG.weapons[h.weapon].name}・体力${game.memberStats(h).maxHp}${roleNote(h.role)}</div>
       <div class="row"><button class="mini" data-act="hire" data-id="${h.id}" ${full ? "disabled" : ""}>雇う</button></div>
     </div></div>`).join("") || `<p class="muted small">現在、この都市では協力者は見当たらない。</p>`;
+
+  // 町の中は区画に分け、1つずつ開く（縦に長く並べない）
+  const secs = c.noMissions
+    ? [["lab", "研究室", () => homeLabSection()], ["intel", "情報", () => intelSection()]]
+    : [["explore", "探索", () => `<section><h2>探索${ti("explore")}</h2>${missions}
+      <p class="muted small">部隊：${partyLevelText()}</p></section>`, game.missions().some((m) => m.special)]];
+  secs.push(
+    ["train", "訓練", () => `<section><h2>訓練${ti("wait")}</h2>${waitButtons()}</section>`],
+    ["shop", "造兵廠", () => `<section><h2>弾と${MEDKIT}${ti("counters")}</h2><table>${ammoRows}${medRow}</table></section>
+    <section><h2>銃${ti("rows")}</h2><table>${weaponRows}</table></section>`],
+    ["hire", "雇用", () => `<section><h2>雇用（${game.members.length}/${CONFIG.party.maxRoster}人）${ti("hire")}</h2>${cands}</section>`],
+  );
+  const cur = secs.find(([id]) => id === ui.townSec) ?? secs[0];
+  const strip = `<nav class="subtabs" style="--n:${secs.length}">${secs.map(([id, label, , mark]) =>
+    `<button type="button" class="${id === cur[0] ? "on" : ""}" data-act="townSec" data-sec="${id}">${label}${mark ? '<i class="dot" aria-label="特異な残滓あり"></i>' : ""}</button>`).join("")}</nav>`;
 
   return `
     <section>
       <div class="row between" style="margin:0"><h1 style="margin:0">${c.name}${ti("currency")}</h1><span>${ccy === "JPY" ? "円建て" : `${pair(ccy)} ${px(pr[ccy])}`}</span></div>
       <p class="small">${c.feature}</p>
     </section>
-    ${c.noMissions ? homeSection() : `<section><h2>探索${ti("explore")}</h2>${missions}
-      <p class="muted small">部隊：${partyLevelText()}</p></section>`}
-    <section><h2>訓練${ti("wait")}</h2>${waitButtons()}</section>
-    <section><h2>造兵廠${ti("counters")}</h2><table>${ammoRows}${medRow}</table></section>
-    <section><h2>銃${ti("rows")}</h2><table>${weaponRows}</table></section>
-    <section><h2>雇用（${game.members.length}/${CONFIG.party.maxRoster}人）${ti("hire")}</h2>${cands}</section>`;
+    ${strip}
+    ${cur[2]()}`;
 }
 
 // 対抗装置の段階の一覧（完成・次に作るもの）
@@ -677,21 +697,24 @@ function deviceRows(busy) {
       : next
         ? `<button class="mini go" data-act="build" ${ok && !busy ? "" : "disabled"}>${atHome ? "建造する" : `${game.cityName(game.homeId)}で建造する`}</button>`
         : "";
-    return `<tr><td>${done ? "✓ " : ""}${d.name}</td><td class="small">${yen(d.yen)}<br>位相残晶 ${d.feathers}</td><td>${state}</td></tr>
-      <tr><td colspan="3" class="muted small" style="white-space:normal">${d.desc}${d.fieldDesc ? `（ブラックスワン以外への効果：${d.fieldDesc}）` : ""}</td></tr>`;
+    return `<tr><td>${done ? "✓ " : ""}${discloseName(`dev-${i}`, d.name)}</td><td class="small">${yen(d.yen)}<br>位相残晶 ${d.feathers}</td><td>${state}</td></tr>
+      ${isOpen(`dev-${i}`) ? `<tr class="desc"><td colspan="3" class="muted small wrap">${d.desc}${d.fieldDesc ? `<br>ほかの敵には：${d.fieldDesc}` : ""}</td></tr>` : ""}`;
   }).join("");
 }
 
 // 東京（本拠地）：研究室と情報収集。探索はない
-function homeSection() {
+function homeLabSection() {
   const eg = CONFIG.endgame;
-  const intelWhy = game.canGatherIntel();
-  const h = CONFIG.hints.tokyo;
   return `<section><h2>研究室（対抗装置 ${game.deviceStage}/${eg.device.length}段階）${ti("lab")}</h2>
       <p class="small">位相残晶：<b class="warn">${game.feathers}</b></p>
       <table>${deviceRows(game.busyReason())}</table></section>
-    ${lensSection()}
-    <section><h2>情報を集める${ti("intel")}</h2>
+    ${lensSection()}`;
+}
+
+function intelSection() {
+  const intelWhy = game.canGatherIntel();
+  const h = CONFIG.hints.tokyo;
+  return `<section><h2>情報を集める${ti("intel")}</h2>
       <div class="row"><button class="mini go" data-act="gatherIntel" ${intelWhy ? "disabled" : ""}>日銀・財務省筋の噂を集める（${h.takeDays}日${trainingFeeLabel(h.takeDays)}。次は${h.cooldownDays}日後）</button></div>
       ${intelWhy ? `<p class="muted small">${intelWhy}</p>` : ""}</section>`;
 }
@@ -705,7 +728,8 @@ function lensSection() {
   return `<section><h2>観測レンズ（${game.lensLevel + 1}/${lensStages}段階）${ti("lens")}</h2>
     <p class="small">${game.lensName()}　探索の補正：${lensBonusText(game.lensLevel)}・偵察の噂の確からしさ${pct(game.scoutAccuracy())}<br>観測できる特異な残滓：${seen}</p>
     ${next ? `<div class="row"><button class="mini go" data-act="upgradeLens" ${game.status().available >= next.yen && game.feathers >= next.feathers ? "" : "disabled"}>${next.name}に強化（${yen(next.yen)}・位相残晶${next.feathers}）</button></div>
-      <p class="muted small">強化後の探索の補正：${lensBonusText(game.lensLevel + 1)}・偵察の噂の確からしさ${pct(game.scoutAccuracy(game.lensLevel + 1))}${opens ? `<br>強化後に観測できる残滓：<br>${opens}` : ""}</p>` : '<p class="muted small">最大強化済み</p>'}</section>`;
+      <div class="row">${discloseName("lens", "強化すると")}</div>
+      ${isOpen("lens") ? `<p class="muted small">探索の補正：${lensBonusText(game.lensLevel + 1)}・偵察の噂の確からしさ${pct(game.scoutAccuracy(game.lensLevel + 1))}${opens ? `<br>観測できる残滓が増える：<br>${opens}` : ""}</p>` : ""}` : '<p class="muted small">最大強化済み</p>'}</section>`;
 }
 
 // 部隊のレベルの目安（仲間の平均・銃の平均）
@@ -729,8 +753,12 @@ function levelClass(lv) {
   return lv >= ours + 3 ? "down" : lv >= ours + 1 ? "warn" : "up";
 }
 
-function traitsHtml(traits = []) {
-  return traits.map((t) => `<span class="tag warn">${CONFIG.traits[t].name}</span><span class="muted">${CONFIG.traits[t].desc}</span>`).join("　");
+// 特性：ふだんは名前の札だけ。札を押すと説明が開く
+function traitsHtml(traits = [], key) {
+  if (!traits.length) return "";
+  const tags = traits.map((t) => `<span class="tag warn">${CONFIG.traits[t].name}</span>`).join("");
+  if (!isOpen(key)) return discloseName(key, tags);
+  return discloseName(key, tags) + `<div class="trait-desc">${traits.map((t) => `<div><span class="warn">${CONFIG.traits[t].name}</span>　${CONFIG.traits[t].desc}</div>`).join("")}</div>`;
 }
 
 // 役割の補足（config の roles.note）
@@ -760,10 +788,10 @@ function weaponSection() {
     const lv = game.weaponLevel(k);
     const users = game.members.filter((m) => m.weapon === k).map((m) => m.name).join("、") || `予備${game.spareWeapons[k] ?? 0}`;
     // 使っている仲間の名前は折り返す（人数が多いと枠の外にはみ出すため）
-    return `<tr><td class="wrap">${w.name}<br><span class="muted small">${users}</span></td>
+    return `<tr><td class="wrap">${discloseName(`wup-${k}`, w.name)}<br><span class="muted small">${users}</span></td>
       <td><b>Lv${lv}</b><br><span class="muted small">攻撃力${Math.round(w.damage * CONFIG.levels.allyGrowth ** (lv - 1))}</span></td>
       <td>${lv < max ? `<button class="mini" data-act="upgrade" data-weapon="${k}" ${game.travel ? "disabled" : ""}>強化<br>${yen(game.weaponUpgradeYen(k))}</button>` : '<span class="muted small">最大</span>'}</td></tr>
-      <tr><td colspan="3" class="muted small wrap">${w.desc}</td></tr>`;
+      ${isOpen(`wup-${k}`) ? `<tr class="desc"><td colspan="3" class="muted small wrap">${w.desc}</td></tr>` : ""}`;
   }).join("");
   return `<section><h2>銃の強化${ti("weaponUp")}</h2><table>${rows}</table></section>`;
 }
@@ -787,7 +815,7 @@ function partyTab() {
         ${injured ? `<span class="tag down">負傷 あと${game.injuryDaysLeft(m)}日</span>` : ""}${m.unpaidDays ? '<span class="tag down">日給未払い</span>' : ""}</span>
         <span class="small">${m.wageLocal ? `日給 ${money(m.wageLocal, m.currency)}` : ""}</span></div>
       <div class="small muted">体力${st.maxHp}・${CONFIG.weapons[m.weapon].name} Lv${game.weaponLevel(m.weapon)}${roleNote(m.role)}${rowNote(m)}</div>
-      ${m.traits?.length ? `<div class="small">${traitsHtml(m.traits)}</div>` : ""}
+      ${m.traits?.length ? `<div class="small">${traitsHtml(m.traits, `mem-${m.id}`)}</div>` : ""}
       <div class="row">
         <select data-change="equip" data-id="${m.id}">${choices.map((k) => opt(k, CONFIG.weapons[k].name, k === m.weapon)).join("")}</select>
         <select data-change="row" data-id="${m.id}" ${CONFIG.weapons[m.weapon].rows ? "disabled" : ""}>${opt("front", "前列", m.row === "front")}${opt("back", "後列", m.row === "back")}</select>
@@ -1062,7 +1090,7 @@ function renderPrep() {
       ${resting.length ? `<p class="warn small">負傷して休む：${resting.map((x) => `${x.name}（あと${game.injuryDaysLeft(x)}日）`).join("、")}</p>` : ""}
       <p class="small">弾：${ammo}／${MEDKIT}：${game.medkits}個${noMedic ? ' <span class="warn">（衛生兵がいないので使われない）</span>' : ""}</p>
       <div id="ammoGuide" class="small"></div>
-      <div class="row"><button class="mini" data-act="tab" data-tab="town">造兵廠へ</button><button class="mini" data-act="tab" data-tab="party">編成へ</button></div></section>
+      <div class="row"><button class="mini" data-act="tab" data-tab="town" data-sec="shop">造兵廠へ</button><button class="mini" data-act="tab" data-tab="party">編成へ</button></div></section>
     <section><h2>作戦</h2>
       <div class="row"><label>弾の方針 <select data-change="policy">${Object.entries(CONFIG.ammoPolicies).map(([k, v]) => opt(k, v, k === ui.policy)).join("")}</select></label></div>
       <div class="row"><label>撤退ライン <select data-change="retreat">${[0, 0.2, 0.3, 0.4, 0.5].map((v) => opt(v, v ? `体力が${v * 100}%を下回った人から退く` : "なし（最後まで戦う）", v === ui.retreatLine)).join("")}</select></label>${ti("retreat")}</div></section>
@@ -1071,7 +1099,7 @@ function renderPrep() {
       ${m.cityId === game.cityId ? `<div class="row"><button class="mini" data-act="scoutFromPrep" data-key="${m.key}">偵察する（${game.scoutDays()}日）</button></div>` : ""}`}</div></section>
     <section><h2>FX口座</h2>${fxWarn}<div class="row"><button class="mini" data-act="tab" data-tab="fx">FX口座へ</button></div></section>
     ${why ? `<p class="down small">${why}</p>` : ""}
-    <div class="row between"><button data-act="cancelPrep">戻る</button><button class="go" data-act="launch" ${why ? "disabled" : ""}>出撃する</button></div>`;
+    <div class="row between"><button data-act="cancelPrep">戻る</button><button class="decide" data-act="launch" ${why ? "disabled" : ""}>出撃する</button></div>`;
   setTimeout(() => fillPrediction(m), 30);
 }
 
@@ -1243,7 +1271,8 @@ function buildSortieView() {
 // いまの戦闘の敵と味方の札を並べる
 function buildField() {
   const b = ui.sortie.run.battle;
-  const card = (u) => `<div class="unit ${u.side}" id="u-${u.id}"><div class="name">${u.name}</div><div class="hpbar"><div></div></div><span class="pop"></span></div>`;
+  // 敵の札には型の図案を付ける（味方は名前だけ）
+  const card = (u) => `<div class="unit ${u.side}${u.side === "enemy" ? ` t-${u.type}` : ""}" id="u-${u.id}">${u.side === "enemy" ? enemyIcon(u.type) : ""}<div class="name">${u.name}</div><div class="hpbar"><div></div></div><span class="pop"></span></div>`;
   // ブラックスワン：立ち絵の下部に体力バーを重ねる（立ち絵は config の enemyTypes[型].portrait）
   const portrait = (u) => CONFIG.enemyTypes[u.type]?.portrait;
   const bossCard = (u) => `<div class="unit enemy boss" id="u-${u.id}">
@@ -1261,6 +1290,7 @@ function buildField() {
   ui.sortie.compact = others.length > 8;
   ui.sortie.lastEvent = 0;
   ui.sortie.lastHit = {};
+  ui.sortie.shownHit = {};
 }
 
 function sortieTick(now) {
@@ -1379,11 +1409,21 @@ function drawSortieFrame() {
     el.querySelector(".hpbar > div").style.width = `${(u.hp / u.maxHp) * 100}%`;
     const pop = el.querySelector(".pop");
     const h = s.lastHit[u.id];
+    // 新しく当たったら札を一度揺らす（回復は揺らさない）
+    if (h && s.shownHit[u.id] !== h && h.cls !== "heal") {
+      s.shownHit[u.id] = h;
+      el.classList.remove("hit");
+      void el.offsetWidth;
+      el.classList.add("hit");
+    }
     if (h && b.t - h.t < 0.5) {
       // 敵が多くて札が小さいときは、数字だけ（特効・半減は色で示す）
       pop.textContent = s.compact && u.side === "enemy" ? h.text.replace(/[^0-9+-]/g, "") : h.text;
       pop.className = `pop ${h.cls}`;
-    } else pop.textContent = "";
+    } else {
+      pop.textContent = "";
+      el.classList.remove("hit"); // 動きを減らす設定では、当たった印（破線の枠）をここで消す
+    }
   }
   const steps = game.market.steps;
   const hh = Math.floor((f.step * 24) / steps);
@@ -1582,9 +1622,9 @@ function finalTab() {
       ${game.finalPending
         ? `<p class="small">ドゥームズデイ。弾・${MEDKIT}・編成を確かめて、決戦に臨む。</p>
            ${game.deviceComplete() ? "" : `<p class="small down">対抗装置が${game.deviceStage ? "未完成" : "ない"}：${deviceMissingText()}。</p>`}
-           <div class="row"><button class="go" data-act="launchFinal">決戦に臨む</button></div>`
+           <div class="row"><button class="decide" data-act="launchFinal">決戦に臨む</button></div>`
         : `${game.deviceComplete() ? "" : `<p class="small down">対抗装置が${game.deviceStage ? "未完成" : "ない"}。このままでは${deviceMissingText()}。</p>`}
-             <div class="row"><button class="go" data-act="declare" ${game.finalPending ? "disabled" : ""}>決戦に進む（${game.daysLeft}日後）</button>${ti("declare")}</div>
+             <div class="row"><button class="decide" data-act="declare" ${game.finalPending ? "disabled" : ""}>決戦に進む（${game.daysLeft}日後）</button>${ti("declare")}</div>
              ${game.finalPending ? "" : `<p class="small muted">${upkeepNote(game.daysLeft)}</p>`}`}</section>
     <div class="row"><button class="mini" data-act="replayIntro">導入（ストーリーと遊び方）をもう一度見る</button></div>
     <div class="row"><button class="mini" data-act="toTitle">タイトルに戻る</button><span class="muted small">「続きから」で再開できます</span></div>`;
@@ -1852,8 +1892,18 @@ const actions = {
     ui.view = "title";
     render();
   },
+  toggleDesc(el) {
+    const k = el.dataset.key;
+    if (!ui.openDesc.delete(k)) ui.openDesc.add(k);
+    render();
+  },
+  townSec(el) {
+    ui.townSec = el.dataset.sec;
+    render();
+  },
   tab(el) {
     ui.tab = el.dataset.tab;
+    if (el.dataset.sec) ui.townSec = el.dataset.sec;
     ui.view = "main";
     ui.toast = null;
     render();

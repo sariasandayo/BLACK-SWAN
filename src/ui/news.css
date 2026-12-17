@@ -2,7 +2,7 @@
 
 :root { --news-h: 0px; }
 
-.news-bar { position: fixed; left: 0; right: 0; bottom: 0; z-index: 4; height: 22px; pointer-events: none;
+.news-bar { position: fixed; left: 50%; width: min(560px, 100%); transform: translateX(-50%); bottom: 0; z-index: 4; height: 22px; pointer-events: none;
   background: linear-gradient(rgba(10, 14, 11, .6), rgba(10, 14, 11, .92)); border-top: 1px solid rgba(29, 41, 33, .8); }
 .news-lane { position: relative; width: min(560px, 100%); height: 100%; margin: 0 auto; overflow: hidden;
   -webkit-mask-image: linear-gradient(90deg, transparent, #000 18px, #000 calc(100% - 18px), transparent);
